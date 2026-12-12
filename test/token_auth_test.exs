@@ -27,11 +27,13 @@ defmodule AshJsonApiWrapper.TokenAuthTest do
         end)
 
       body =
-        Jason.encode!(%{
-          "token_type" => "Bearer",
-          "expires_in" => Keyword.get(opts, :expires_in, 3599),
-          "access_token" => "token-#{calls}"
-        })
+        Keyword.get_lazy(opts, :body, fn ->
+          Jason.encode!(%{
+            "token_type" => "Bearer",
+            "expires_in" => Keyword.get(opts, :expires_in, 3599),
+            "access_token" => "token-#{calls}"
+          })
+        end)
 
       {:ok, %{env | status: 200, body: body}}
     end
@@ -136,6 +138,45 @@ defmodule AshJsonApiWrapper.TokenAuthTest do
 
     assert {:ok, %{status: 401}} = Client.get("https://api.example.com/items")
     assert TokenEndpoint.calls() == 2
+  end
+
+  test "a token response that is not an object is an error, not a crash" do
+    for body <- ["[]", "\"token\"", "42", ~s({"access_token": ["a"]})] do
+      start_token(fn -> config(body: body) end)
+      pid = Process.whereis(__MODULE__.Token)
+
+      assert TokenAuth.token(__MODULE__.Token) == {:error, :no_token_in_response}
+      assert Process.alive?(pid)
+
+      stop_supervised!(__MODULE__.Token)
+    end
+  end
+
+  test "a nested token path through a non-object is an error" do
+    start_token(Keyword.merge(config(body: ~s({"data": [1, 2]})), token_path: ["data", "token"]))
+
+    assert TokenAuth.token(__MODULE__.Token) == {:error, :no_token_in_response}
+  end
+
+  test "rejects tokens with control characters instead of sending them as a header" do
+    {:ok, _} = Api.start([])
+    start_token(fn -> config(body: ~s({"access_token": "abc\\r\\nx-injected: 1"})) end)
+
+    assert TokenAuth.token(__MODULE__.Token) == {:error, :invalid_token}
+    assert {:error, :invalid_token} = Client.get("https://api.example.com/items")
+    assert Api.seen() == []
+  end
+
+  test "keeps the token and the config out of the process status" do
+    {:ok, _} = Api.start([])
+    start_token(config())
+
+    assert {:ok, "token-1"} = TokenAuth.token(__MODULE__.Token)
+
+    status = inspect(:sys.get_status(__MODULE__.Token))
+    refute status =~ "client-secret"
+    refute status =~ "token-1"
+    assert status =~ ":redacted"
   end
 
   test "reads lifetimes as numbers or duration strings" do

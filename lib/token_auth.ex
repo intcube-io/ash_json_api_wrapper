@@ -110,6 +110,19 @@ defmodule AshJsonApiWrapper.TokenAuth do
     {:ok, %{config: Keyword.fetch!(opts, :config), token: nil, expires_at: nil}}
   end
 
+  # The state holds the token and the config, which usually carries the client
+  # secret. Keep both out of crash reports and :sys.get_status/1.
+  @impl true
+  def format_status(status) do
+    Map.update(status, :state, nil, fn
+      %{config: _, token: token} = state ->
+        %{state | config: :redacted, token: token && :redacted}
+
+      other ->
+        other
+    end)
+  end
+
   @impl GenServer
   def handle_call(:token, _from, state) do
     if fresh?(state) do
@@ -174,12 +187,14 @@ defmodule AshJsonApiWrapper.TokenAuth do
          ) do
       {:ok, %Tesla.Env{status: status, body: body}} when status in 200..299 ->
         with {:ok, decoded} <- decode(body),
-             token when is_binary(token) <-
-               get_in(decoded, Keyword.get(config, :token_path, ["access_token"])) do
+             {:ok, token} when is_binary(token) <-
+               fetch_path(decoded, Keyword.get(config, :token_path, ["access_token"])),
+             :ok <- validate_token(token) do
           ttl =
-            decoded
-            |> get_in(Keyword.get(config, :expires_in_path, ["expires_in"]))
-            |> seconds()
+            case fetch_path(decoded, Keyword.get(config, :expires_in_path, ["expires_in"])) do
+              {:ok, value} -> seconds(value)
+              :error -> nil
+            end
 
           {:ok, token, ttl || Keyword.get(config, :default_ttl, 3600)}
         else
@@ -197,6 +212,25 @@ defmodule AshJsonApiWrapper.TokenAuth do
 
   defp decode(body) when is_binary(body), do: Jason.decode(body)
   defp decode(body), do: {:ok, body}
+
+  # Walks the response along `path` without raising: the endpoint may answer
+  # with any JSON value, not only an object.
+  defp fetch_path(value, []), do: {:ok, value}
+
+  defp fetch_path(map, [key | rest]) when is_map(map) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> fetch_path(value, rest)
+      :error -> :error
+    end
+  end
+
+  defp fetch_path(_, _), do: :error
+
+  # The token goes into a header value. Accept only visible ASCII, so a token
+  # response cannot put CR/LF or other control characters into API requests.
+  defp validate_token(token) do
+    if token =~ ~r/\A[\x21-\x7E]+\z/, do: :ok, else: {:error, :invalid_token}
+  end
 
   @units %{"s" => 1, "m" => 60, "h" => 3600, "d" => 86_400}
 
