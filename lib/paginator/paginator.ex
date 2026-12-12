@@ -20,7 +20,7 @@ defmodule AshJsonApiWrapper.Paginator do
 
   @callback continue(
               response :: term,
-              entities :: [Ash.Resource.record()],
+              entities :: [Ash.Resource.Record.t()],
               opts :: Keyword.t()
             ) :: {:ok, %{optional(:params) => map, optional(:headers) => map}} | :halt
 end
