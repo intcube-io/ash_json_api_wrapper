@@ -204,6 +204,51 @@ defmodule AshJsonApiWrapper.CubeJsTest do
            ]
   end
 
+  test "several bounds on one end of a time dimension keep the stricter one" do
+    expect_requests(4)
+
+    policy_from = ~U[2024-03-01 00:00:00Z]
+    policy_to = ~U[2024-03-31 23:59:59Z]
+    wider_from = ~U[1950-01-01 00:00:00Z]
+    wider_to = ~U[2030-12-31 23:59:59Z]
+
+    # The narrower window first, as a policy or base filter would add it.
+    Order
+    |> Ash.Query.filter(created_at >= ^policy_from and created_at <= ^policy_to)
+    |> Ash.Query.filter(created_at >= ^wider_from and created_at <= ^wider_to)
+    |> Ash.read!()
+
+    assert [%{"dateRange" => ["2024-03-01T00:00:00Z", "2024-03-31T23:59:59Z"]}] =
+             query_sent()["timeDimensions"]
+
+    # And in one expression, with the wider bounds last.
+    Order
+    |> Ash.Query.filter(
+      created_at >= ^policy_from and created_at <= ^policy_to and created_at >= ^wider_from and
+        created_at <= ^wider_to
+    )
+    |> Ash.read!()
+
+    assert [%{"dateRange" => ["2024-03-01T00:00:00Z", "2024-03-31T23:59:59Z"]}] =
+             query_sent()["timeDimensions"]
+  end
+
+  test "a stricter caller bound narrows the window" do
+    expect_requests(2)
+
+    from = ~U[2024-03-01 00:00:00Z]
+    to = ~U[2024-03-31 23:59:59Z]
+    later_from = ~U[2024-03-15 00:00:00Z]
+
+    Order
+    |> Ash.Query.filter(created_at >= ^from and created_at <= ^to)
+    |> Ash.Query.filter(created_at >= ^later_from)
+    |> Ash.read!()
+
+    assert [%{"dateRange" => ["2024-03-15T00:00:00Z", "2024-03-31T23:59:59Z"]}] =
+             query_sent()["timeDimensions"]
+  end
+
   test "a time dimension range with one end is refused" do
     expect(AshJsonApiWrapper.MockAdapter, :call, 0, fn _, _ -> :unused end)
     from = ~U[2024-03-01 00:00:00Z]

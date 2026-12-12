@@ -43,7 +43,8 @@ defmodule AshJsonApiWrapper.Dialect.CubeJs do
 
   Cube's `contains` and `startsWith` are usually case-insensitive while Ash's
   runtime versions are not. A range on a time dimension needs both ends and
-  cannot sit inside an `or`.
+  cannot sit inside an `or`. When several filters bound the same end (a policy
+  and the caller's filter, say), the stricter bound is sent.
 
   Which filters a field accepts can be narrowed with the field's
   `filter_operators`; `member false` marks a field the API returns on its own
@@ -216,7 +217,10 @@ defmodule AshJsonApiWrapper.Dialect.CubeJs do
     |> Enum.reduce_while({:ok, [], %{}}, fn part, {:ok, filters, ranges} ->
       case time_range(part, resource) do
         {:ok, member_name, bound, value} ->
-          {:cont, {:ok, filters, add_bound(ranges, member_name, bound, value)}}
+          case add_bound(ranges, member_name, bound, value) do
+            {:ok, ranges} -> {:cont, {:ok, filters, ranges}}
+            {:error, error} -> {:halt, {:error, error}}
+          end
 
         :error ->
           case translate(part, resource, opts) do
@@ -242,16 +246,53 @@ defmodule AshJsonApiWrapper.Dialect.CubeJs do
     end
   end
 
+  # Several bounds on the same end of a time dimension (a policy, a base filter
+  # and the caller's filter, say) all have to hold, and Cube takes only one
+  # dateRange per dimension. Keep the stricter bound: the later `from` and the
+  # earlier `to`. Bounds that cannot be compared are refused rather than dropped.
   defp add_bound(ranges, name, bound, value) do
-    Map.update(ranges, name, %{bound => value}, &Map.put(&1, bound, value))
+    bounds = Map.get(ranges, name, %{})
+
+    case Map.fetch(bounds, bound) do
+      :error ->
+        {:ok, Map.put(ranges, name, Map.put(bounds, bound, value))}
+
+      {:ok, existing} ->
+        with {:ok, stricter} <- stricter(bound, existing, value) do
+          {:ok, Map.put(ranges, name, Map.put(bounds, bound, stricter))}
+        end
+    end
   end
 
   defp merge_ranges(left, right) do
-    Enum.reduce_while(right, {:ok, left}, fn {name, bounds}, {:ok, acc} ->
-      merged = Map.merge(Map.get(acc, name, %{}), bounds)
-      {:cont, {:ok, Map.put(acc, name, merged)}}
-    end)
+    for {name, bounds} <- right, {bound, value} <- bounds, reduce: {:ok, left} do
+      {:ok, acc} -> add_bound(acc, name, bound, value)
+      {:error, error} -> {:error, error}
+    end
   end
+
+  defp stricter(bound, left, right) do
+    case {bound, compare_bounds(left, right)} do
+      {_, :error} ->
+        {:error,
+         "Cannot combine the bounds #{inspect(left)} and #{inspect(right)} on a time dimension."}
+
+      {:from, :lt} ->
+        {:ok, right}
+
+      {:to, :gt} ->
+        {:ok, right}
+
+      _ ->
+        {:ok, left}
+    end
+  end
+
+  defp compare_bounds(%module{} = left, %module{} = right)
+       when module in [DateTime, NaiveDateTime, Date],
+       do: module.compare(left, right)
+
+  defp compare_bounds(_, _), do: :error
 
   defp translate(%Ash.Query.BooleanExpression{op: op} = expression, resource, opts) do
     expression
