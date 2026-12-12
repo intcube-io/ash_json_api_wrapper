@@ -51,9 +51,9 @@ staged changes, commit messages and pushes against a denylist. The list lives
 outside the repository in `~/.config/leak-denylist/terms` locally and in the
 `LEAK_DENYLIST` Actions secret in CI; never add it to the repository, since
 the list itself would give away what it protects. The CI job also checks pull
-request text, issues and comments. A failure only reports where a term was
-found. Fix the text (for commits: rewrite them before pushing) rather than
-working around the check.
+request text, and issues and comments by people with access to the repository.
+A failure only reports where a term was found. Fix the text (for commits:
+rewrite them before pushing) rather than working around the check.
 
 ## Development
 
