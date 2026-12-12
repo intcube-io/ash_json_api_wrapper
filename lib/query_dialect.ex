@@ -83,7 +83,7 @@ defmodule AshJsonApiWrapper.QueryDialect do
 
   @doc "Runs the whole read itself instead of using `build_request/3` and `unwrap_response/4`."
   @callback run_query(query, resource :: Ash.Resource.t(), opts) ::
-              {:ok, [Ash.Resource.record()]} | {:error, term}
+              {:ok, [Ash.Resource.Record.t()]} | {:error, term}
 
   @doc "Runs aggregates (for example the count behind a page's `count`)."
   @callback run_aggregate_query(query, [Ash.Query.Aggregate.t()], Ash.Resource.t(), opts) ::
